@@ -6,6 +6,7 @@
 #include <csyn/csyn_zros.h>
 
 #include "FixedWingOuterLoop.h"
+#include "command_ingress.h"
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -25,6 +26,7 @@ LOG_MODULE_REGISTER(cubs2, LOG_LEVEL_INF);
 struct control_context {
 	synapse_topic_ExternalOdometryData_t external_odometry;
 	struct csyn_manual_control manual;
+	struct csyn_manual_control active_manual;
 	csyn_rc_channels16_t control_rc;
 	synapse_topic_PwmSignalOutputsData_t pwm_outputs;
 	synapse_topic_VehicleHealthData_t vehicle_health;
@@ -162,15 +164,15 @@ static bool manual_control_valid(const struct csyn_manual_control *manual, int32
 	return valid && (*switch_us >= 900) && (*switch_us <= 2100);
 }
 
-static bool auto_mode_selected(const struct control_context *ctx)
+static bool auto_mode_selected(const struct csyn_manual_control *manual)
 {
 #if defined(CONFIG_CUBS2_MANUAL_OVERRIDE)
 	int32_t switch_us;
 
-	return !manual_control_valid(&ctx->manual, &switch_us) ||
+	return !manual_control_valid(manual, &switch_us) ||
 	       (switch_us > CONFIG_CUBS2_AUTO_SWITCH_THRESHOLD_US);
 #else
-	ARG_UNUSED(ctx);
+	ARG_UNUSED(manual);
 	return true;
 #endif
 }
@@ -220,12 +222,12 @@ static uint64_t control_timestamp_us(const struct control_context *ctx)
 
 static void update_telemetry(struct control_context *ctx, bool auto_mode, uint64_t timestamp_us)
 {
-	bool armed = !ctx->manual.valid || ctx->manual.rc.ch6 >= 1500;
+	bool armed = !ctx->active_manual.valid || ctx->active_manual.rc.ch6 >= 1500;
 
 	ctx->vehicle_health = (synapse_topic_VehicleHealthData_t){
 		.timestamp_us = timestamp_us,
 		.flight_mode = auto_mode ? 1U : 0U,
-		.link_quality_pct = ctx->manual.valid ? 100U : 0U,
+		.link_quality_pct = ctx->active_manual.valid ? 100U : 0U,
 		.flags = armed ? synapse_topic_VehicleHealthFlags_Armed : 0U,
 	};
 
@@ -281,6 +283,7 @@ int main(void)
 	if (rc != 0) {
 		return rc;
 	}
+	cubs2_command_ingress_start();
 
 	LOG_INF("CUBS2 fixed-wing control starting");
 
@@ -291,13 +294,18 @@ int main(void)
 
 		(void)read_external_odometry_if_updated(ctx);
 		(void)read_manual_if_updated(ctx);
+		cubs2_command_ingress_select_manual(&ctx->manual, &ctx->active_manual);
 
-		auto_mode = auto_mode_selected(ctx);
+		auto_mode = auto_mode_selected(&ctx->active_manual);
+		if (auto_mode != ctx->previous_auto_mode) {
+			LOG_INF("control mode changed to %s", auto_mode ? "autonomous" : "manual");
+		}
 		if (auto_mode && !ctx->previous_auto_mode) {
 			EFMI_INIT(FixedWingOuterLoop, &g_model);
 			EFMI_RECALIBRATE(FixedWingOuterLoop, &g_model);
 		}
 		ctx->previous_auto_mode = auto_mode;
+		cubs2_command_ingress_apply(&g_model);
 
 		if (auto_mode) {
 			if (external_odometry_valid(&ctx->external_odometry)) {
@@ -309,7 +317,7 @@ int main(void)
 			}
 			ctx->control_rc = auto_rc;
 		} else {
-			ctx->control_rc = ctx->manual.rc;
+			ctx->control_rc = ctx->active_manual.rc;
 		}
 
 		ctx->main_loop_us = k_cyc_to_us_floor32(k_cycle_get_32() - start_cycles);

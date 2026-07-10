@@ -29,4 +29,43 @@ config CUBS2_AUTO_SWITCH_THRESHOLD_US
 	  Switch values above this threshold select autonomous output. Values at
 	  or below this threshold select manual passthrough.
 
+config CUBS2_COMMAND_INGRESS
+	bool "Consume validated web velocity and gain commands"
+	depends on CSYN_ZENOH
+	default y
+	select ZENOH_PICO_QUERYABLE
+	help
+	  Open an application-owned Zenoh session alongside csyn. The session
+	  consumes LocalPositionCommandData velocity setpoints, provides a
+	  short-lived virtual receiver for validated RadioControlData, and serves
+	  the standard ParamSetRequest queryable for the runtime heading-controller
+	  gains. ManualControlData continues to use the existing csyn path.
+
+config CUBS2_COMMAND_INGRESS_STACK_SIZE
+	int "Web command ingress thread stack size"
+	depends on CUBS2_COMMAND_INGRESS
+	default 8192
+	range 4096 16384
+
+config CUBS2_COMMAND_INGRESS_THREAD_PRIORITY
+	int "Web command ingress thread priority"
+	depends on CUBS2_COMMAND_INGRESS
+	default 6
+	range 1 15
+
+config CUBS2_COMMAND_INGRESS_PARAM_MAX_SIZE
+	int "Maximum ParamSetRequest payload size"
+	depends on CUBS2_COMMAND_INGRESS
+	default 256
+	range 128 1024
+
+config CUBS2_COMMAND_INGRESS_RADIO_TIMEOUT_MS
+	int "Virtual receiver freshness timeout in milliseconds"
+	depends on CUBS2_COMMAND_INGRESS
+	default 500
+	range 100 2000
+	help
+	  Stop applying website-injected raw receiver channels after this period
+	  without a valid frame, returning control to the physical/manual source.
+
 endmenu
